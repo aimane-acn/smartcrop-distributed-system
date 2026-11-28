@@ -1,5 +1,4 @@
-
-# SmartCrop AI Microservice - Render Deployment
+# SmartCrop AI Microservice - Cloud Deployment
 
 FROM python:3.11-slim
 
@@ -22,13 +21,13 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir \
     --index-url https://download.pytorch.org/whl/cpu \
-    torch==2.5.1+cpu torchvision==0.20.1+cpu && \
+    torch==2.5.1 torchvision==0.20.1 && \
     pip install --no-cache-dir -r requirements.txt
 
 # Copy application source and AI model
 COPY . .
 
-# Render port
+# Application port
 EXPOSE 10000
 
 # Start production server with Gunicorn
