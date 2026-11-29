@@ -1,0 +1,15 @@
+# Exclude local development & non-serverless artifacts from Vercel bundle
+venv/
+.venv/
+env/
+__pycache__/
+*.py[cod]
+*.sqlite3
+db.sqlite3
+media/
+staticfiles/
+.env
+.env.*
+!.env.example
+# Unused duplicate background video (10.69 MB)
+base/static/videos/background 2.mp4

@@ -1,5 +1,6 @@
 from django.db import models
 from django.contrib.auth.models import User
+from django.utils import timezone
 # Create your models here.
 
 class Profile(models.Model):
@@ -35,3 +36,16 @@ class SensorData(models.Model):
 
     def __str__(self):
         return f"{self.device_id} - {self.timestamp}"
+
+
+class DeviceHeartbeat(models.Model):
+    """
+    Persistent per-device heartbeat for serverless (Vercel) compatibility.
+    Updated on every valid IoT ingest request even when sensor values are
+    unchanged and SensorData insertion is deduplicated.
+    """
+    device_id = models.CharField(max_length=100, unique=True)
+    last_seen = models.DateTimeField(default=timezone.now)
+
+    def __str__(self):
+        return f"{self.device_id} - {self.last_seen}"

@@ -16,6 +16,23 @@
         </div>
     </div>
 
+    <!-- Demo Mode Notification Banner (hidden in Live IoT Mode) -->
+    <div id="demoModeBanner" class="alert border-0 rounded-4 mb-4 d-flex align-items-start gap-3 shadow-sm {% if is_live_iot %}d-none{% endif %}"
+         style="background: linear-gradient(135deg, #fff8e7 0%, #fff3cd 100%); border-left: 4px solid #f59e0b !important;">
+        <div class="flex-shrink-0 mt-1">
+            <span style="font-size: 1.5rem;">📡</span>
+        </div>
+        <div class="flex-grow-1">
+            <h6 class="fw-bold mb-1" style="color: #92400e;">
+                <i class="bi bi-wifi-off me-1"></i> IoT Device Disconnected — Demo Mode Active
+            </h6>
+            <p class="mb-0 small" style="color: #78350f;">
+                No real-time sensor data is currently available. The dashboard is displaying simulated values
+                for demonstration purposes. Live measurements will automatically resume when the IoT device reconnects.
+            </p>
+        </div>
+    </div>
+
     <!-- Telemetry Stats Row -->
     <div class="row g-4 mb-5">
         <!-- Temperature Card -->
@@ -30,7 +47,13 @@
                     </div>
                 </div>
                 <div>
-                    <h2 class="fw-bold mb-0 text-dark">{{ latest_sensor.temperature }}<span class="fs-5 text-muted ms-1">°C</span></h2>
+                    <h2 class="fw-bold mb-1 text-dark">
+                        <span id="tempValue">{{ latest_sensor.temperature }}</span><span class="fs-5 text-muted ms-1">°C</span>
+                    </h2>
+                    <span id="tempBadge"
+                          class="badge rounded-pill px-3 py-1 small fw-semibold {% if is_live_iot %}bg-success bg-opacity-10 text-success border border-success border-opacity-25{% else %}bg-warning bg-opacity-10 text-warning border border-warning border-opacity-25{% endif %}">
+                        {% if is_live_iot %}<i class="bi bi-broadcast me-1"></i>Live Data{% else %}<i class="bi bi-display me-1"></i>Demo Value{% endif %}
+                    </span>
                 </div>
             </div>
         </div>
@@ -47,7 +70,13 @@
                     </div>
                 </div>
                 <div>
-                    <h2 class="fw-bold mb-0 text-dark">{{ latest_sensor.humidity }}<span class="fs-5 text-muted ms-1">%</span></h2>
+                    <h2 class="fw-bold mb-1 text-dark">
+                        <span id="humValue">{{ latest_sensor.humidity }}</span><span class="fs-5 text-muted ms-1">%</span>
+                    </h2>
+                    <span id="humBadge"
+                          class="badge rounded-pill px-3 py-1 small fw-semibold {% if is_live_iot %}bg-success bg-opacity-10 text-success border border-success border-opacity-25{% else %}bg-warning bg-opacity-10 text-warning border border-warning border-opacity-25{% endif %}">
+                        {% if is_live_iot %}<i class="bi bi-broadcast me-1"></i>Live Data{% else %}<i class="bi bi-display me-1"></i>Demo Value{% endif %}
+                    </span>
                 </div>
             </div>
         </div>
@@ -64,7 +93,13 @@
                     </div>
                 </div>
                 <div>
-                    <h2 class="fw-bold mb-0 text-dark">{{ latest_sensor.soil_moisture }}<span class="fs-5 text-muted ms-1">%</span></h2>
+                    <h2 class="fw-bold mb-1 text-dark">
+                        <span id="soilValue">{{ latest_sensor.soil_moisture }}</span><span class="fs-5 text-muted ms-1">%</span>
+                    </h2>
+                    <span id="soilBadge"
+                          class="badge rounded-pill px-3 py-1 small fw-semibold {% if is_live_iot %}bg-success bg-opacity-10 text-success border border-success border-opacity-25{% else %}bg-warning bg-opacity-10 text-warning border border-warning border-opacity-25{% endif %}">
+                        {% if is_live_iot %}<i class="bi bi-broadcast me-1"></i>Live Data{% else %}<i class="bi bi-display me-1"></i>Demo Value{% endif %}
+                    </span>
                 </div>
             </div>
         </div>
@@ -99,12 +134,15 @@
         <div class="col-lg-4">
             <div class="card border-0 shadow-sm rounded-4 h-100 p-4">
                 <h5 class="fw-bold mb-4 text-dark">System Status</h5>
-                
+
+                <!-- IoT Sensor status — dynamic via JS -->
                 <div class="d-flex align-items-center mb-4">
-                    <div class="rounded-circle bg-success p-2 me-3"></div>
+                    <div id="iotStatusDot" class="rounded-circle p-2 me-3 {% if is_live_iot %}bg-success{% else %}bg-warning{% endif %}"></div>
                     <div>
                         <h6 class="mb-0 fw-bold">IoT Sensors</h6>
-                        <small class="text-muted">Connected & Syncing</small>
+                        <small id="iotStatusText" class="text-muted">
+                            {% if is_live_iot %}IoT Device Connected{% else %}Demo Mode — Simulated Data{% endif %}
+                        </small>
                     </div>
                 </div>
 
@@ -119,7 +157,7 @@
                 <div class="d-flex align-items-center">
                     <div class="rounded-circle bg-success p-2 me-3"></div>
                     <div>
-                        <h6 class="mb-0 fw-bold">Database & Cloud</h6>
+                        <h6 class="mb-0 fw-bold">Database &amp; Cloud</h6>
                         <small class="text-muted">Operational</small>
                     </div>
                 </div>
@@ -133,4 +171,103 @@
         </div>
     </div>
 </div>
+
+<script>
+(function () {
+    'use strict';
+
+    const IOT_STATUS_URL = "{% url 'iot_status' %}";
+    const POLL_INTERVAL_MS = 5000;
+
+    let pollTimer = null;
+    let inFlight = false;
+
+    // DOM references
+    const tempValue   = document.getElementById('tempValue');
+    const humValue    = document.getElementById('humValue');
+    const soilValue   = document.getElementById('soilValue');
+    const tempBadge   = document.getElementById('tempBadge');
+    const humBadge    = document.getElementById('humBadge');
+    const soilBadge   = document.getElementById('soilBadge');
+    const banner      = document.getElementById('demoModeBanner');
+    const iotDot      = document.getElementById('iotStatusDot');
+    const iotText     = document.getElementById('iotStatusText');
+
+    function applyLiveBadge(el) {
+        el.className = 'badge rounded-pill px-3 py-1 small fw-semibold bg-success bg-opacity-10 text-success border border-success border-opacity-25';
+        el.innerHTML = '<i class="bi bi-broadcast me-1"></i>Live Data';
+    }
+
+    function applyDemoBadge(el) {
+        el.className = 'badge rounded-pill px-3 py-1 small fw-semibold bg-warning bg-opacity-10 text-warning border border-warning border-opacity-25';
+        el.innerHTML = '<i class="bi bi-display me-1"></i>Demo Value';
+    }
+
+    function updateUI(data) {
+        // Update values
+        tempValue.textContent  = data.temperature;
+        humValue.textContent   = data.humidity;
+        soilValue.textContent  = data.soil_moisture;
+
+        if (data.is_live) {
+            // Live IoT Mode
+            [tempBadge, humBadge, soilBadge].forEach(applyLiveBadge);
+            banner.classList.add('d-none');
+            iotDot.className = 'rounded-circle p-2 me-3 bg-success';
+            iotText.textContent = 'IoT Device Connected';
+        } else {
+            // Demo Mode
+            [tempBadge, humBadge, soilBadge].forEach(applyDemoBadge);
+            banner.classList.remove('d-none');
+            iotDot.className = 'rounded-circle p-2 me-3 bg-warning';
+            iotText.textContent = 'Demo Mode — Simulated Data';
+        }
+    }
+
+    async function pollIoTStatus() {
+        if (inFlight) return;
+        inFlight = true;
+        try {
+            const resp = await fetch(IOT_STATUS_URL, {
+                method: 'GET',
+                headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                cache: 'no-store'
+            });
+            if (resp.ok) {
+                const data = await resp.json();
+                updateUI(data);
+            }
+        } catch (e) {
+            // Network error: keep existing UI state silently
+        } finally {
+            inFlight = false;
+        }
+    }
+
+    function startPolling() {
+        if (pollTimer) return;
+        pollTimer = setInterval(pollIoTStatus, POLL_INTERVAL_MS);
+    }
+
+    function stopPolling() {
+        if (pollTimer) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+        }
+    }
+
+    // Page Visibility API: pause polling when tab is hidden
+    document.addEventListener('visibilitychange', function () {
+        if (document.hidden) {
+            stopPolling();
+        } else {
+            pollIoTStatus(); // immediate refresh on tab focus
+            startPolling();
+        }
+    });
+
+    // Start polling immediately
+    startPolling();
+})();
+</script>
 {% endblock %}

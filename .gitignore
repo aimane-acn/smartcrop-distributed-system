@@ -15,6 +15,17 @@ myenv/
 # Database & media
 web_gateway/media/*
 !web_gateway/media/.gitkeep
+web_gateway/staticfiles/
+*.sqlite3
+db.sqlite3
+
+# Environment variables (secrets)
+.env
+.env.*
+!.env.example
+web_gateway/.env
+web_gateway/.env.*
+!web_gateway/.env.example
 
 # Models
 *.pth

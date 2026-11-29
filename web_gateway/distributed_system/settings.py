@@ -2,21 +2,59 @@
 Django settings for distributed_system project.
 """
 import os
+import sys
 from pathlib import Path
 import dj_database_url
+from django.core.exceptions import ImproperlyConfigured
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-f#ily09^b++&@r=4ovpvrsi%xa3w&pn@9-io$fh2@ns@+9tn_3'
+# Load .env only in local non-test runs so test environments remain isolated
+IS_TESTING = 'test' in sys.argv
+if not IS_TESTING:
+    try:
+        from dotenv import load_dotenv
+        load_dotenv(BASE_DIR / '.env', override=False)
+    except ImportError:
+        pass
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+DEBUG = os.environ.get('DEBUG', 'True').strip().lower() in ('true', '1', 'yes')
 
-# FIX 1: Allow all hosts so Render works
-ALLOWED_HOSTS = ['*']
+# SECURITY WARNING: keep the secret key used in production secret!
+_LOCAL_DEV_FALLBACK_KEY = 'django-insecure-local-dev-only-do-not-use-in-production'
+SECRET_KEY = os.environ.get('SECRET_KEY', '').strip()
+if not SECRET_KEY:
+    if DEBUG or IS_TESTING:
+        SECRET_KEY = _LOCAL_DEV_FALLBACK_KEY
+    else:
+        raise ImproperlyConfigured("SECRET_KEY environment variable must be set when DEBUG=False.")
+elif not DEBUG and not IS_TESTING and SECRET_KEY.startswith('django-insecure-'):
+    raise ImproperlyConfigured("Production SECRET_KEY must not use an insecure 'django-insecure-' prefix.")
+
+IS_VERCEL = 'VERCEL' in os.environ
+
+# Allowed hosts configuration
+_raw_hosts = os.environ.get('ALLOWED_HOSTS', '').strip()
+if _raw_hosts:
+    ALLOWED_HOSTS = [h.strip() for h in _raw_hosts.split(',') if h.strip()]
+elif DEBUG or IS_TESTING:
+    ALLOWED_HOSTS = ['localhost', '127.0.0.1', '[::1]', 'testserver']
+else:
+    ALLOWED_HOSTS = []
+
+_vercel_url = os.environ.get('VERCEL_URL', '').strip()
+if _vercel_url and _vercel_url not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append(_vercel_url)
+
+# CSRF trusted origins for HTTPS / Vercel deployments
+_raw_csrf = os.environ.get('CSRF_TRUSTED_ORIGINS', '').strip()
+CSRF_TRUSTED_ORIGINS = [o.strip() for o in _raw_csrf.split(',') if o.strip()]
+if _vercel_url:
+    _vercel_origin = f"https://{_vercel_url}"
+    if _vercel_origin not in CSRF_TRUSTED_ORIGINS:
+        CSRF_TRUSTED_ORIGINS.append(_vercel_origin)
 
 
 # Application definition
@@ -66,8 +104,7 @@ WSGI_APPLICATION = 'distributed_system.wsgi.application'
 
 # FIX 2: Hybrid Database Logic (Secure)
 # ---------------------------------------------------------
-# Check if running on Vercel (read-only environment)
-IS_VERCEL = 'VERCEL' in os.environ
+# IS_VERCEL is defined above from os.environ
 
 if IS_VERCEL:
     import shutil
@@ -136,9 +173,9 @@ if IS_VERCEL:
 else:
     MEDIA_ROOT = os.path.join(BASE_DIR, 'media')
 
-# FIX 3: Add this for Render to know where to collect static files
 STATIC_ROOT = os.path.join(BASE_DIR, 'staticfiles')
-# STATICFILES_DIRS =[BASE_DIR / 'static']  <-- Uncomment this if you have a custom static folder
+WHITENOISE_USE_FINDERS = True
+HERO_VIDEO_URL = os.environ.get('HERO_VIDEO_URL', '').strip()
 
 # =========================================================
 # PERSISTENT STORAGE CONFIGURATION (Cloudinary for Vercel/Production)
@@ -149,6 +186,12 @@ CLOUDINARY_API_KEY = os.environ.get('CLOUDINARY_API_KEY')
 CLOUDINARY_API_SECRET = os.environ.get('CLOUDINARY_API_SECRET')
 
 USE_CLOUDINARY = bool(CLOUDINARY_URL or (CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET))
+
+_STATICFILES_BACKEND = (
+    "django.contrib.staticfiles.storage.StaticFilesStorage"
+    if IS_TESTING
+    else "whitenoise.storage.CompressedStaticFilesStorage"
+)
 
 if USE_CLOUDINARY:
     CLOUDINARY_STORAGE = {
@@ -162,7 +205,7 @@ if USE_CLOUDINARY:
             "BACKEND": "cloudinary_storage.storage.MediaCloudinaryStorage",
         },
         "staticfiles": {
-            "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage",
+            "BACKEND": _STATICFILES_BACKEND,
         },
     }
 else:
@@ -172,7 +215,7 @@ else:
             "BACKEND": "django.core.files.storage.FileSystemStorage",
         },
         "staticfiles": {
-            "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage",
+            "BACKEND": _STATICFILES_BACKEND,
         },
     }
 
@@ -187,4 +230,26 @@ LOGOUT_REDIRECT_URL = 'home'
 # Keeps the user logged in across multiple Vercel Lambda instances
 SESSION_ENGINE = 'django.contrib.sessions.backends.signed_cookies'
 SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = 'Lax'
+CSRF_COOKIE_HTTPONLY = True
+CSRF_COOKIE_SAMESITE = 'Lax'
 SESSION_COOKIE_AGE = 1209600  # 2 weeks
+
+# Security Headers & HTTPS Enforcement (Production when DEBUG=False)
+SECURE_CONTENT_TYPE_NOSNIFF = True
+X_FRAME_OPTIONS = 'DENY'
+SECURE_REFERRER_POLICY = 'same-origin'
+
+if not DEBUG and not IS_TESTING:
+    # Trust Vercel reverse proxy HTTPS termination without redirect loops
+    SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+    SECURE_SSL_REDIRECT = os.environ.get('SECURE_SSL_REDIRECT', 'True').strip().lower() in ('true', '1', 'yes')
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_HSTS_SECONDS = 31536000
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+    SECURE_HSTS_PRELOAD = True
+else:
+    SECURE_SSL_REDIRECT = False
+    SESSION_COOKIE_SECURE = False
+    CSRF_COOKIE_SECURE = False

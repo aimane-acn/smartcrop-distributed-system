@@ -230,7 +230,7 @@
 
     <!-- Background Video with Fallback -->
     <video autoplay muted loop playsinline id="bg-video">
-        <source src="{% static 'videos/background.mp4' %}" type="video/mp4">
+        <source src="{% if hero_video_url %}{{ hero_video_url }}{% else %}{% static 'videos/background.mp4' %}{% endif %}" type="video/mp4">
     </video>
     <div class="bg-overlay"></div>
 

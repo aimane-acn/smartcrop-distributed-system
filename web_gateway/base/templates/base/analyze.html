@@ -13,7 +13,8 @@
     <div class="row g-4">
         <div class="col-lg-8 mx-auto">
             <div class="eco-card p-5 text-center">
-                {% if image_url %}
+                {% if image_url and is_success %}
+                    <!-- Successful Diagnosis -->
                     <div class="animate-fade-in">
                         <div class="row align-items-center">
                             <div class="col-md-6">
@@ -42,8 +43,36 @@
                             </div>
                         </div>
                     </div>
+                {% elif image_url and not is_success %}
+                    <!-- Failed Diagnosis / Service Disconnected: Preview preserved, error shown -->
+                    <div class="animate-fade-in">
+                        <div class="row align-items-center">
+                            <div class="col-md-6">
+                                <img src="{{ image_url }}" class="rounded-4 shadow-sm img-fluid border border-danger border-opacity-25" style="max-height: 350px;">
+                            </div>
+                            <div class="col-md-6 text-start ps-md-4 mt-4 mt-md-0">
+                                <span class="badge bg-danger bg-opacity-10 text-danger rounded-pill px-3 py-2 mb-3">
+                                    <i class="bi bi-exclamation-triangle-fill me-1"></i> AI Service Unavailable
+                                </span>
+                                <h3 class="fw-bold mb-2 text-danger">Diagnosis Unsuccessful</h3>
+                                <p class="text-muted mb-3">
+                                    {{ error_message|default:"The AI microservice is currently waking up or unavailable. Please try again." }}
+                                </p>
+                                
+                                <div class="p-3 rounded bg-light border-start border-4 border-warning mb-4">
+                                    <h6 class="fw-bold mb-1 text-dark"><i class="bi bi-hourglass-split text-warning me-1"></i> Cold Start Notice</h6>
+                                    <p class="small text-muted mb-0">The AI container may take up to 90–120 seconds to wake up from idle sleep. Your image was not saved to history.</p>
+                                </div>
+                                
+                                <a href="{% url 'analyze_image' %}" class="btn btn-nature w-100">
+                                    <i class="bi bi-arrow-repeat me-2"></i> Try Again
+                                </a>
+                            </div>
+                        </div>
+                    </div>
                 {% else %}
-                    <form method="post" enctype="multipart/form-data" class="upload-area">
+                    <!-- Upload Form with Asynchronous Frontend Polling & Cold Start Management -->
+                    <form method="post" enctype="multipart/form-data" class="upload-area" id="analyzeForm">
                         {% csrf_token %}
                         <div class="upload-zone p-5 rounded-4 border-2 border-dashed border-primary bg-primary bg-opacity-10 mb-4 position-relative" style="border-style: dashed; min-height: 250px; display: flex; flex-direction: column; justify-content: center; align-items: center;">
                             <div id="uploadContent">
@@ -57,27 +86,244 @@
                             <input type="file" name="image" id="imageInput" class="position-absolute top-0 start-0 w-100 h-100 opacity-0 cursor-pointer" style="z-index: 20;" required>
                         </div>
                         
-                        <button type="submit" class="btn btn-nature btn-lg px-5 shadow-lg">
+                        <!-- Cold Start / Wake-up Polling Indicator (Hidden initially) -->
+                        <div id="loadingIndicator" class="mb-4 p-4 rounded-4 bg-primary bg-opacity-10 border border-primary border-opacity-25" style="display: none;">
+                            <div class="d-flex align-items-center justify-content-center mb-3">
+                                <div id="pollingSpinner" class="spinner-border text-primary me-3" role="status" style="width: 2.2rem; height: 2.2rem;">
+                                    <span class="visually-hidden">Loading...</span>
+                                </div>
+                                <h5 id="statusTitle" class="fw-bold text-primary mb-0">Checking AI Service...</h5>
+                            </div>
+                            <p id="statusMessage" class="text-dark fw-medium mb-2">
+                                Waking up the AI service. Please wait...
+                            </p>
+                            <div class="mb-2">
+                                <span id="elapsedBadge" class="badge bg-primary bg-opacity-75 rounded-pill px-3 py-1 text-white small">
+                                    Elapsed: 0s / 180s
+                                </span>
+                            </div>
+                            <p id="statusHelp" class="text-muted small mb-0">
+                                Cloud containers sleep after periods of inactivity. Please keep this tab open while PyTorch ResNet-18 loads into memory.
+                            </p>
+                            <div class="mt-3" id="cancelContainer">
+                                <button type="button" id="cancelBtn" class="btn btn-outline-secondary btn-sm px-4 rounded-pill">
+                                    <i class="bi bi-x-circle me-1"></i> Cancel
+                                </button>
+                            </div>
+                        </div>
+
+                        <button type="submit" id="submitBtn" class="btn btn-nature btn-lg px-5 shadow-lg">
                             <i class="bi bi-magic me-2"></i> Analyze Image
                         </button>
                     </form>
                     
                     <script>
-                        document.getElementById('imageInput').addEventListener('change', function(event) {
-                            var input = event.target;
-                            if (input.files && input.files[0]) {
-                                var reader = new FileReader();
-                                reader.onload = function(e) {
-                                    var preview = document.getElementById('imagePreview');
-                                    var uploadContent = document.getElementById('uploadContent');
-                                    
-                                    preview.src = e.target.result;
-                                    preview.style.display = 'block';
-                                    uploadContent.style.display = 'none';
+                        (function() {
+                            const imageInput = document.getElementById('imageInput');
+                            const analyzeForm = document.getElementById('analyzeForm');
+                            const submitBtn = document.getElementById('submitBtn');
+                            const loadingIndicator = document.getElementById('loadingIndicator');
+                            const statusTitle = document.getElementById('statusTitle');
+                            const statusMessage = document.getElementById('statusMessage');
+                            const elapsedBadge = document.getElementById('elapsedBadge');
+                            const cancelBtn = document.getElementById('cancelBtn');
+                            const cancelContainer = document.getElementById('cancelContainer');
+                            const pollingSpinner = document.getElementById('pollingSpinner');
+
+                            const MAX_WAIT_SECONDS = 180;
+                            const POLL_INTERVAL_MS = 5000;
+                            const STATUS_URL = "{% url 'ai_status' %}";
+                            const WAKE_URL = "{% url 'ai_wake' %}";
+                            const CSRF_TOKEN = "{{ csrf_token }}";
+
+                            let elapsedSeconds = 0;
+                            let timerId = null;
+                            let pollTimeoutId = null;
+                            let isPolling = false;
+                            let inFlight = false;
+                            let readyToSubmit = false;
+                            let wakeTriggered = false;
+
+                            // Image preview handler
+                            imageInput.addEventListener('change', function(event) {
+                                const input = event.target;
+                                if (input.files && input.files[0]) {
+                                    const reader = new FileReader();
+                                    reader.onload = function(e) {
+                                        const preview = document.getElementById('imagePreview');
+                                        const uploadContent = document.getElementById('uploadContent');
+                                        preview.src = e.target.result;
+                                        preview.style.display = 'block';
+                                        uploadContent.style.display = 'none';
+                                    }
+                                    reader.readAsDataURL(input.files[0]);
                                 }
-                                reader.readAsDataURL(input.files[0]);
+                            });
+
+                            // Stop polling and reset UI
+                            function stopPolling(resetUi = true) {
+                                isPolling = false;
+                                if (timerId) {
+                                    clearInterval(timerId);
+                                    timerId = null;
+                                }
+                                if (pollTimeoutId) {
+                                    clearTimeout(pollTimeoutId);
+                                    pollTimeoutId = null;
+                                }
+                                inFlight = false;
+
+                                if (resetUi) {
+                                    loadingIndicator.style.display = 'none';
+                                    submitBtn.disabled = false;
+                                    submitBtn.classList.remove('disabled');
+                                    submitBtn.style.opacity = '1';
+                                    submitBtn.style.pointerEvents = 'auto';
+                                }
                             }
-                        });
+
+                            // Cancel button click
+                            cancelBtn.addEventListener('click', function() {
+                                stopPolling(true);
+                            });
+
+                            // Form submission intercepted for async AI wake-up check
+                            analyzeForm.addEventListener('submit', function(e) {
+                                if (readyToSubmit) {
+                                    // True form submission permitted
+                                    return;
+                                }
+
+                                e.preventDefault();
+
+                                if (!imageInput.files || imageInput.files.length === 0) {
+                                    return;
+                                }
+
+                                // Disable submit button to prevent multiple submissions
+                                submitBtn.disabled = true;
+                                submitBtn.classList.add('disabled');
+                                submitBtn.style.opacity = '0.6';
+                                submitBtn.style.pointerEvents = 'none';
+
+                                // Show wake-up / loading state
+                                elapsedSeconds = 0;
+                                isPolling = true;
+                                wakeTriggered = false;
+                                elapsedBadge.innerText = `Elapsed: 0s / ${MAX_WAIT_SECONDS}s`;
+                                statusTitle.innerText = "Checking AI Service...";
+                                statusMessage.innerText = "Connecting to microservice...";
+                                cancelContainer.style.display = "block";
+                                pollingSpinner.style.display = "inline-block";
+                                loadingIndicator.style.display = 'block';
+                                loadingIndicator.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+
+                                // Start elapsed time counter
+                                timerId = setInterval(function() {
+                                    elapsedSeconds++;
+                                    elapsedBadge.innerText = `Elapsed: ${elapsedSeconds}s / ${MAX_WAIT_SECONDS}s`;
+
+                                    if (elapsedSeconds >= MAX_WAIT_SECONDS) {
+                                        stopPolling(false);
+                                        statusTitle.innerText = "Wake-Up Timeout";
+                                        statusMessage.innerText = "The AI service took longer than expected to wake up. Please click 'Try Again' or wait a few moments.";
+                                        pollingSpinner.style.display = "none";
+                                        cancelContainer.innerHTML = '<button type="button" class="btn btn-nature btn-sm px-4 rounded-pill" onclick="location.reload()"><i class="bi bi-arrow-repeat me-1"></i> Try Again</button>';
+                                    }
+                                }, 1000);
+
+                                // Begin checking status
+                                pollStatus();
+                            });
+
+                            // Non-overlapping async status polling
+                            async function pollStatus() {
+                                if (!isPolling || inFlight) {
+                                    return;
+                                }
+
+                                inFlight = true;
+
+                                try {
+                                    const resp = await fetch(STATUS_URL, {
+                                        method: 'GET',
+                                        headers: {
+                                            'Accept': 'application/json',
+                                            'X-Requested-With': 'XMLHttpRequest'
+                                        },
+                                        cache: 'no-store'
+                                    });
+
+                                    if (!isPolling) return; // cancelled during fetch
+
+                                    if (resp.ok) {
+                                        const data = await resp.json();
+                                        const state = data.status || data.state;
+
+                                        if (state === 'ready') {
+                                            // SUCCESS: Microservice is awake & ready!
+                                            stopPolling(false);
+                                            statusTitle.innerText = "AI Service Ready!";
+                                            statusMessage.innerText = "Analyzing your image now. Processing diagnosis...";
+                                            cancelContainer.style.display = "none";
+                                            readyToSubmit = true;
+                                            analyzeForm.submit();
+                                            return;
+                                        } else {
+                                            // Container is waking up or sleeping
+                                            statusTitle.innerText = "Waking up the AI service. Please wait...";
+                                            statusMessage.innerText = data.message || "Container is booting. Loading neural network into memory...";
+
+                                            // If SnapDeploy container is asleep, trigger wake POST strictly once
+                                            if (data.needs_wake && !wakeTriggered) {
+                                                wakeTriggered = true;
+                                                triggerWakePost();
+                                            }
+                                        }
+                                    } else {
+                                        statusTitle.innerText = "Waking up the AI service. Please wait...";
+                                        statusMessage.innerText = `Connecting to AI service gateway (HTTP ${resp.status})...`;
+                                        if (!wakeTriggered) {
+                                            wakeTriggered = true;
+                                            triggerWakePost();
+                                        }
+                                    }
+                                } catch (err) {
+                                    if (!isPolling) return;
+                                    statusTitle.innerText = "Waking up the AI service. Please wait...";
+                                    statusMessage.innerText = "Gateway request pending. Retrying in 5 seconds...";
+                                    if (!wakeTriggered) {
+                                        wakeTriggered = true;
+                                        triggerWakePost();
+                                    }
+                                } finally {
+                                    inFlight = false;
+                                }
+
+                                // Schedule next check if polling remains active
+                                if (isPolling && elapsedSeconds < MAX_WAIT_SECONDS) {
+                                    pollTimeoutId = setTimeout(pollStatus, POLL_INTERVAL_MS);
+                                }
+                            }
+
+                            // Trigger server-side wake POST exactly once per cycle
+                            async function triggerWakePost() {
+                                try {
+                                    await fetch(WAKE_URL, {
+                                        method: 'POST',
+                                        headers: {
+                                            'Content-Type': 'application/json',
+                                            'X-CSRFToken': CSRF_TOKEN,
+                                            'Accept': 'application/json',
+                                            'X-Requested-With': 'XMLHttpRequest'
+                                        },
+                                        body: JSON.stringify({})
+                                    });
+                                } catch (e) {
+                                    console.warn('Wake trigger request failed:', e);
+                                }
+                            }
+                        })();
                     </script>
                 {% endif %}
             </div>
