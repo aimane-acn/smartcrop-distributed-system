@@ -1256,6 +1256,8 @@ class OptimizationFastFallbackTests(TestCase):
         self.assertLess(elapsed, 2.0)
         self.assertFalse(response.context['is_ai_prediction'])
         self.assertEqual(response.context['prediction_source'], 'local_heuristic')
+        self.assertContains(response, 'Local Heuristic (Edge Mode)')
+        self.assertNotContains(response, 'Local Heuristic (AI Offline)')
         mock_water.assert_not_called()
 
     def test_optimization_remote_ai_when_explicitly_enabled_and_healthy(self):

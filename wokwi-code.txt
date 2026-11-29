@@ -10,8 +10,8 @@ import urequests
 WIFI_SSID = "Wokwi-GUEST"
 WIFI_PASSWORD = ""
 
-# localtunnel
-API_URL = "https://eager-tables-act.loca.lt/iot-data/"
+API_URL = "https://smartcrop-distributed-system.vercel.app/iot-data/"
+IOT_INGEST_TOKEN = "COLLE_TON_TOKEN_ICI"
 
 # --- Configuration des Pins ---
 capteur_dht = dht.DHT22(machine.Pin(15))
@@ -20,22 +20,48 @@ adc_sol.atten(machine.ADC.ATTN_11DB)
 pompe_led = machine.Pin(2, machine.Pin.OUT)
 vanne_servo = machine.PWM(machine.Pin(4), freq=50)
 
-SEUIL_HUMIDITE_CRITIQUE = 30.0 
+SEUIL_HUMIDITE_CRITIQUE = 30.0
+
 
 def connect_wifi():
+
     print("\n[RÉSEAU] Connexion au Wi-Fi Wokwi-GUEST...")
+
     wlan = network.WLAN(network.STA_IF)
+
+    wlan.active(False)
+    time.sleep(1)
+
     wlan.active(True)
+    time.sleep(1)
+
     wlan.connect(WIFI_SSID, WIFI_PASSWORD)
+
+    debut = time.ticks_ms()
+
     while not wlan.isconnected():
-        time.sleep(0.5)
+
+        print("[RÉSEAU] Connexion en cours...")
+        print("[RÉSEAU] Statut :", wlan.status())
+
+        if time.ticks_diff(time.ticks_ms(), debut) > 30000:
+            print("[RÉSEAU] Échec de connexion Wi-Fi.")
+            raise RuntimeError("Wi-Fi connection timeout")
+
+        time.sleep(1)
+
     print("[RÉSEAU] Connecté avec succès !")
+    print("[RÉSEAU] Adresse IP :", wlan.ifconfig()[0])
+
+    return wlan
+
 
 def controler_servo(angle):
     min_duty = 40
     max_duty = 115
     duty = int(min_duty + (angle / 180) * (max_duty - min_duty))
     vanne_servo.duty(duty)
+
 
 def lire_capteurs():
     try:
@@ -49,20 +75,21 @@ def lire_capteurs():
     except Exception:
         return None
 
+
 def main():
     print("Démarrage du Nœud IoT SmartSouss-Agri...")
     controler_servo(0)
     pompe_led.value(0)
-    
+
     connect_wifi()
-    
+
     while True:
         donnees = lire_capteurs()
-        
+
         if donnees:
             humidite_actuelle = donnees["soil_moisture_percent"]
             pompe_status = False
-            
+
             # --- Edge Computing : Automatisation Locale ---
             if humidite_actuelle < SEUIL_HUMIDITE_CRITIQUE:
                 pompe_led.value(1)
@@ -71,35 +98,47 @@ def main():
             else:
                 pompe_led.value(0)
                 controler_servo(0)
-            
-           # --- Format JSON adapté à l'API de Laila ---
+
             payload = {
                 "device_id": "node_souss_agri_01",
                 "sensors": {
                     "soil_moisture_percent": humidite_actuelle,
                     "air_temperature_c": donnees["air_temperature_c"],
-                    "air_humidity_percent": capteur_dht.humidity()
+                    "air_humidity_percent": donnees["air_humidity_percent"]
                 }
             }
-            
+
             json_data = json.dumps(payload)
             print(f"\n[INFO] Données lues : {json_data}")
-            
-            # --- Envoi HTTP vers l'API Flask ---
+
+            # --- Envoi HTTPS sécurisé vers le Web Gateway Django ---
+            reponse = None
             try:
-                # ⚠️ ZEDNA L'HEADER DIAL NGROK HNA BACH MA YBLOCINACH
                 headers = {
                     'Content-Type': 'application/json',
-                    'ngrok-skip-browser-warning': 'true'
+                    'X-IoT-Token': IOT_INGEST_TOKEN
                 }
                 reponse = urequests.post(API_URL, headers=headers, data=json_data)
-                print(f"✅ [HTTP] Statut de l'envoi : {reponse.status_code}")
-                reponse.close()
+                status = reponse.status_code
+                body = reponse.text if hasattr(reponse, "text") else ""
+
+                if 200 <= status < 300:
+                    print(f"✅ [HTTPS] Statut {status} : {body}")
+                elif status in (401, 403):
+                    print(f"🔒 [HTTPS] Authentification refusée ({status}) : {body}")
+                else:
+                    print(f"⚠️ [HTTPS] Réponse inattendue ({status}) : {body}")
             except Exception as e:
-                # ⚠️ ZEDNA 'e' BACH Y-AFFICHI LINA L'ERREUR EXACTE
-                print(f"❌ [HTTP] ERREUR : {e}")
-                
+                print(f"❌ [HTTPS] ERREUR : {e}")
+            finally:
+                if reponse is not None:
+                    try:
+                        reponse.close()
+                    except Exception:
+                        pass
+
         time.sleep(5)
+
 
 if __name__ == "__main__":
     print(">>> PROGRAMME LANCÉ <<<")
