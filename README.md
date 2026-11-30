@@ -116,7 +116,7 @@ Located in `ai_service/`, the AI microservice loads a trained **ResNet-18** conv
   - `POST /predict/disease`: Accepts multipart `image`, raw binary bytes, or JSON `image_base64`.
   - `POST /predict/water`: Accepts `avg_temperature`, `avg_humidity`, and `avg_soil_moisture` and returns `predicted_water_liters`.
 - **Automatic Wake & Cold-Start Handling:** Because SnapDeploy puts idle free-tier containers to sleep (returning HTTP `503` with `X-Wake-Page: true`), the Django gateway exposes non-blocking `GET /api/ai/status/` and `POST /api/ai/wake/` endpoints. When sleeping, Django triggers `POST https://snapdeploy.dev/api/public/wake/smartcrop-ai-2290e` (with cache debouncing) and the Analyze page polls `/api/ai/status/` until the model is ready.
-- **Optimization Default (Local Heuristic — Edge Mode):** By default (`OPTIMIZATION_USE_REMOTE_AI=false`), `/optimization/` computes the 7-day irrigation forecast locally (`max(0.5, 5.0 + avg_temp * 0.2 - avg_hum * 0.05 - avg_soil * 0.1)`) in `<50ms` without waking the SnapDeploy container.
+- **Optimization Default (Local Heuristic — Edge Mode):** By default (`OPTIMIZATION_USE_REMOTE_AI=false`), `/optimization/` computes the 7-day irrigation forecast locally (`max(0.5, 5.0 + avg_temp * 0.2 - avg_hum * 0.05 - avg_soil * 0.1)`) without waking the SnapDeploy container.
 
 ---
 
@@ -136,8 +136,18 @@ The IoT node (`wokwi-code.txt`) runs MicroPython on a simulated **ESP32** in Wok
 - **Telemetry Transmission & Connectivity:**
   - Sends sensor readings via HTTPS `POST` every **5 seconds** (`time.sleep(5)`) with the `X-IoT-Token` security header.
   - Django updates `DeviceHeartbeat` in PostgreSQL on every valid request (even when identical sensor values are deduplicated by `SensorData`), ensuring consistent state across stateless Vercel instances.
-  - If no heartbeat is received within **`IOT_DATA_STALE_TIMEOUT`** (default **`30` seconds**), the dashboard automatically switches to **Demo Mode** (`26.5°C`, `58.0%` humidity, `42.0%` soil moisture). *Note: Demo Mode displays simulated baseline values and never real sensor measurements.*
-  - As soon as the ESP32 reconnects and sends a valid payload, the dashboard automatically returns to **Live IoT Mode**.
+  - If no heartbeat is received within **`IOT_DATA_STALE_TIMEOUT`** (default **`30` seconds**), the dashboard automatically switches to **Interactive Demo Mode** (initial baseline: `26.5°C`, `58%` humidity, `42%` soil moisture). *Note: Demo Mode displays simulated values and never real sensor measurements.*
+  - As soon as the ESP32 reconnects and sends a valid payload, the dashboard automatically hides the simulator and returns to **Live IoT Mode** without mixing simulated and live data.
+
+### Interactive IoT Demo Mode (Browser Simulator)
+
+When the ESP32 is disconnected, authenticated users can explore SmartCrop directly from the Dashboard without opening Wokwi or configuring an IoT token:
+
+- **Three Interactive Sliders:** Air Temperature (`-10 °C` to `60 °C`, step `0.5 °C`), Air Humidity (`0 %` to `100 %`, step `1 %`), and Soil Moisture (`0 %` to `100 %`, step `1 %`).
+- **Simulated Edge Actuators:** Mirrors the ESP32 Wokwi rule (`soil_moisture < 30 %` → `Simulated Water Pump: ON`, `Simulated Servo Valve: OPEN — 90°`, `Irrigation Required`; `>= 30 %` → `OFF`, `CLOSED — 0°`, `Soil Moisture Sufficient`).
+- **Interactive Heuristic Water Estimation:** Dynamically computes **Simulated Water Need** (`Local Heuristic (Edge Mode)`) using the same local formula (`Math.max(0.5, 5.0 + temperature * 0.2 - humidity * 0.05 - soilMoisture * 0.1)`) without calling SnapDeploy.
+- **Browser Persistence & Per-User Isolation:** Simulated values are stored strictly client-side in `sessionStorage` keyed by authenticated user ID (`smartcrop_iot_sim_v1_user_<id>`), cleared on logout, synchronized across `/dashbord/` and `/optimization/`, and **never** written to PostgreSQL (`SensorData` / `DeviceHeartbeat`), `History`, or Cloudinary.
+- **Automatic Live Data Recovery:** Polling `/api/iot-status/` never resets slider values while offline; when Wokwi reconnects, real telemetry immediately takes precedence, and `Reset Simulation` restores the `26.5 °C / 58 % / 42 %` defaults client-side only.
 
 ---
 
@@ -183,7 +193,7 @@ project_distributed_systems-main/
         ├── urls.py                       # App routes
         ├── forms.py
         ├── grpc_client.py                # HTTP REST cold-start client & gRPC fallback
-        ├── tests.py                      # 83 automated unit & integration tests
+        ├── tests.py                      # 87 automated unit & integration tests
         ├── migrations/                   # 0001_initial through 0006_deviceheartbeat
         ├── static/                       # CSS, images, background video
         └── templates/base/               # Django HTML templates
@@ -287,7 +297,7 @@ See `web_gateway/.env.example` for the full template. Never commit real secrets 
 | `AI_INFERENCE_TIMEOUT` | Per-request inference timeout (seconds) | `30` |
 | `AI_RETRY_INTERVAL` | Polling interval (seconds) during cold start | `5` |
 | `AI_STATUS_CHECK_TIMEOUT` | Non-blocking timeout (seconds) for `/health` checks | `4` |
-| `OPTIMIZATION_USE_REMOTE_AI` | Keep `false` so `/optimization/` renders in `<50ms` via local heuristic | `false` |
+| `OPTIMIZATION_USE_REMOTE_AI` | Keep `false` so `/optimization/` uses the local heuristic without waking SnapDeploy | `false` |
 | `IOT_DATA_STALE_TIMEOUT` | Seconds without heartbeat before switching to Demo Mode | `30` |
 | `IOT_INGEST_TOKEN` | Secret token required in production (`X-IoT-Token` or `Bearer`) | `replace-with-a-random-iot-device-token` |
 | `IOT_ALLOW_UNAUTHENTICATED` | Fail-closed guard for production IoT ingest (keep `false`) | `false` |
@@ -369,7 +379,7 @@ The following security mechanisms are implemented in the codebase:
 
 ## Testing & Validation
 
-- **Automated Test Suite (`web_gateway/base/tests.py`):** **83 tests** covering configuration priority, HTTP/gRPC AI routing, SnapDeploy cold-start wake/status endpoints, user-scoped history visual numbering, IoT Demo/Live switching, persistent `DeviceHeartbeat`, fast Optimization fallback (`Edge Mode`), security hardening, and non-regression. All automated tests run against an isolated in-memory SQLite database with mocked external services.
+- **Automated Test Suite (`web_gateway/base/tests.py`):** **87 tests** covering configuration priority, HTTP/gRPC AI routing, SnapDeploy cold-start wake/status endpoints, user-scoped history visual numbering, IoT Demo/Live switching, persistent `DeviceHeartbeat`, Interactive IoT Demo Mode rendering & isolation, fast Optimization fallback (`Edge Mode`), security hardening, and non-regression. All automated tests run against an isolated in-memory SQLite database with mocked external services.
 - **Production Manual Validation:** Verified end-to-end in production on Vercel + SnapDeploy + Neon + Cloudinary + Wokwi (user registration/login/logout, Cloudinary avatar persistence, 38-class ResNet-18 inference with automatic SnapDeploy wake-up, user-scoped history, fast Optimization rendering, secure HTTPS IoT ingestion, local pump/servo automation, and Live/Demo transitions).
 
 ---

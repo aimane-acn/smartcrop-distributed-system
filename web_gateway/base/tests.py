@@ -1500,3 +1500,92 @@ class IoTPersistentHeartbeatTests(TestCase):
         is_live, data, _, _ = get_iot_telemetry_state()
         self.assertTrue(is_live)
         self.assertEqual(DeviceHeartbeat.objects.filter(device_id='node_souss_agri_01').count(), 1)
+
+
+@override_settings(STORAGES=TEST_STORAGES, MEDIA_ROOT=_TEST_MEDIA_DIR)
+class InteractiveDemoModeTests(TestCase):
+    """
+    Verifies server-side rendering, per-user sessionStorage isolation keys,
+    non-persistence of simulated values, and Live/Demo state transitions for
+    Interactive IoT Demo Mode on Dashboard and Optimization.
+    """
+
+    def setUp(self):
+        self.user_a = User.objects.create_user(username='sim_user_a', password='pass123')
+        self.user_b = User.objects.create_user(username='sim_user_b', password='pass123')
+        self.client = Client()
+        self.client.login(username='sim_user_a', password='pass123')
+
+    def test_dashboard_demo_mode_renders_interactive_simulator_and_defaults(self):
+        """When Wokwi is offline, Dashboard renders Interactive IoT Simulator with exact slider specs."""
+        resp = self.client.get('/dashbord/')
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode('utf-8')
+
+        self.assertIn('Interactive IoT Simulator', html)
+        self.assertIn('Reset Simulation', html)
+        self.assertIn('Simulated Water Need', html)
+        self.assertIn('Simulated Water Pump', html)
+        self.assertIn('Simulated Servo Valve', html)
+        self.assertIn('Local Heuristic (Edge Mode)', html)
+        self.assertIn('min="-10" max="60" step="0.5" value="26.5"', html)
+        self.assertIn('min="0" max="100" step="1" value="58"', html)
+        self.assertIn('min="0" max="100" step="1" value="42"', html)
+        self.assertIn('id="interactiveSimulatorSection" class="mb-5 "', html)
+        self.assertNotIn('id="interactiveSimulatorSection" class="mb-5 d-none"', html)
+        # No fake rows written to DB
+        self.assertEqual(SensorData.objects.count(), 0)
+
+    def test_dashboard_live_mode_hides_simulator(self):
+        """When Wokwi is connected, simulator section has d-none and Live Data is shown."""
+        SensorData.objects.create(
+            device_id='node_souss_agri_01',
+            temperature=28.0,
+            humidity=55.0,
+            soil_moisture=35.0
+        )
+        resp = self.client.get('/dashbord/')
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode('utf-8')
+        self.assertIn('id="interactiveSimulatorSection" class="mb-5 d-none"', html)
+        self.assertIn('Live Data', html)
+        self.assertIn('IoT Device Connected', html)
+
+    def test_optimization_demo_mode_label_and_real_history_preserved(self):
+        """
+        Optimization renders Edge Mode wording (never 'cold sleep'), passes is_live_iot=False
+        when offline, keeps Recent IoT Telemetry backed by real SensorData, and never wakes AI.
+        """
+        from django.utils import timezone as tz
+        from datetime import timedelta
+
+        old_rec = SensorData.objects.create(
+            device_id='node_souss_agri_01',
+            temperature=21.5,
+            humidity=62.0,
+            soil_moisture=48.0
+        )
+        SensorData.objects.filter(pk=old_rec.pk).update(timestamp=tz.now() - timedelta(seconds=120))
+
+        with patch('base.views.call_predict_water') as mock_water:
+            resp = self.client.get('/optimization/')
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.context['is_live_iot'])
+        html = resp.content.decode('utf-8')
+        self.assertIn('Estimated via local formula (Edge Mode)', html)
+        self.assertNotIn('microservice in cold sleep', html)
+        self.assertIn('21.5°C', html)
+        self.assertIn('48.0%', html)
+        mock_water.assert_not_called()
+
+    def test_per_user_session_storage_key_isolation(self):
+        """User A and User B receive distinct user-scoped sessionStorage keys."""
+        html_a = self.client.get('/dashbord/').content.decode('utf-8')
+        self.assertIn('smartcrop_iot_sim_v1_user_', html_a)
+        self.assertIn(f'const USER_ID = "{self.user_a.id}";', html_a)
+        self.client.logout()
+        self.client.login(username='sim_user_b', password='pass123')
+        html_b = self.client.get('/dashbord/').content.decode('utf-8')
+        self.assertIn(f'const USER_ID = "{self.user_b.id}";', html_b)
+        self.assertNotEqual(self.user_a.id, self.user_b.id)

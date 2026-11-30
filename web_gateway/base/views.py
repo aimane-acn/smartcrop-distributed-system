@@ -649,12 +649,14 @@ def optimization_dashboard(request):
         elif error_msg:
             print(f"[Optimization] Using local heuristic water formula (AI unavailable: {error_msg})")
 
+    is_live, _, _, _ = get_iot_telemetry_state()
     profile, _ = Profile.objects.get_or_create(user=request.user)
     return render(request, 'base/optimization.html', {
         'sensor_history': sensor_history,
         'predicted_water': predicted_water,
         'prediction_source': prediction_source,
         'is_ai_prediction': (prediction_source == "ai_service"),
+        'is_live_iot': is_live,
         'avg_temp': round(avg_temp, 1),
         'avg_hum': round(avg_hum, 1),
         'avg_soil': round(avg_soil, 1),

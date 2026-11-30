@@ -166,7 +166,7 @@
     </div>
 
     <div class="p-4">
-        <form action="{% url 'logout' %}" method="post">
+        <form id="logoutForm" action="{% url 'logout' %}" method="post">
             {% csrf_token %}
             <button class="btn btn-outline-light w-100 rounded-pill py-2 border-0 bg-white bg-opacity-10">
                 <i class="bi bi-box-arrow-left me-2"></i> Log Out
@@ -180,5 +180,24 @@
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+(function () {
+    const logoutForm = document.getElementById('logoutForm');
+    if (logoutForm) {
+        logoutForm.addEventListener('submit', function () {
+            try {
+                const keysToRemove = [];
+                for (let i = 0; i < sessionStorage.length; i++) {
+                    const key = sessionStorage.key(i);
+                    if (key && key.startsWith('smartcrop_iot_sim_v1_')) {
+                        keysToRemove.push(key);
+                    }
+                }
+                keysToRemove.forEach(function (k) { sessionStorage.removeItem(k); });
+            } catch (e) {}
+        });
+    }
+})();
+</script>
 </body>
 </html>
